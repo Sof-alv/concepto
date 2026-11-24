@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dispensador de Pastillas IoT</title>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<style>
+  :root {
+    --azul: #2563eb; --azul-claro: #38bdf8; --verde: #22c55e;
+    --rojo: #ef4444; --ambar: #f59e0b; --tarjeta: #0f172a;
+    --borde: #1e293b; --texto: #f8fafc; --suave: #cbd5e1;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh;
+    background: linear-gradient(135deg, #020617, #0f172a);
+    color: var(--texto); font-family: Arial, sans-serif; padding: 30px;
+  }
+  .contenedor { max-width: 1000px; margin: auto; }
+  .encabezado { text-align: center; margin-bottom: 20px; }
+  .estado-contenedor { display: flex; justify-content: center; margin-bottom: 25px; }
+  .estado { padding: 12px 24px; border-radius: 999px; font-weight: bold; }
+  .conectado { background: rgba(34,197,94,0.15); color: #86efac; border: 1px solid #22c55e; }
+  .desconectado { background: rgba(239,68,68,0.15); color: #fca5a5; border: 1px solid #ef4444; }
+  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 24px; }
+  .card { background: var(--tarjeta); border: 1px solid var(--borde); border-radius: 20px; padding: 24px; }
+  .reloj { font-size: 48px; font-weight: 900; color: var(--azul-claro); text-align: center; margin: 15px 0; }
+  .campo-hora { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+  input[type="time"] { background: #020617; color: white; border: 1px solid var(--borde); padding: 10px; border-radius: 10px; font-size: 16px; }
+  button {
+    width: 100%; border: none; border-radius: 14px; padding: 14px;
+    background: var(--azul); color: white; font-size: 15px; font-weight: bold; cursor: pointer; margin-top: 8px;
+    transition: opacity 0.15s ease, transform 0.1s ease;
+  }
+  button:hover { opacity: 0.92; }
+  button:active { transform: scale(0.98); }
+  .btn-sec { background: #1e293b; font-size: 14px; padding: 10px; }
+  .btn-apagar { background: linear-gradient(135deg, #ef4444, #b91c1c); }
+  .fila-aplazar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 10px; }
+  .btn-aplazar { background: linear-gradient(135deg, #f59e0b, #d97706); padding: 11px; font-size: 14px; }
+  .registro { margin-top: 15px; padding: 12px; border-radius: 12px; background: #020617; font-size: 13px; color: var(--suave); }
+  .alerta-banner {
+    border: 1px solid var(--rojo); background: rgba(239,68,68,0.12);
+    color: #fca5a5; font-weight: bold;
+  }
+  .compartimiento-box {
+    margin-top: 14px; padding: 14px 16px; border-radius: 14px;
+    background: #020617; border: 1px solid var(--borde);
+  }
+  .compartimiento-top {
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  }
+  .compartimiento-num {
+    font-size: 26px; font-weight: 900; color: var(--azul-claro);
+  }
+  .badge-homing {
+    padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: bold;
+  }
+  .homing-ok { background: rgba(34,197,94,0.15); color: #86efac; border: 1px solid #22c55e; }
+  .homing-pendiente { background: rgba(245,158,11,0.15); color: #fcd34d; border: 1px solid #f59e0b; }
+  .barra-progreso {
+    margin-top: 10px; height: 8px; border-radius: 999px; background: #1e293b; overflow: hidden;
+  }
+  .barra-relleno {
+    height: 100%; width: 0%; background: linear-gradient(90deg, var(--azul), var(--azul-claro));
+    transition: width 0.3s ease;
+  }
+  .fila-utilidades { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 4px; }
+  @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="contenedor">
+  <header class="encabezado">
+    <h1>Dispensador Automático de Pastillas</h1>
+    <p>ESP32-S3 | Control Remoto vía Broker EMQX</p>
+  </header>
+
+  <div class="estado-contenedor">
+    <div id="estado" class="estado desconectado">Conectando al broker...</div>
+  </div>
+
+  <section class="grid">
+    <!-- TARJETA 1: RELOJ Y CONTROL DE ALARMA REMOTA -->
+    <div class="card">
+      <h2>Reloj y Estado de la ESP32</h2>
+      <p>Hora reportada por el microcontrolador:</p>
+      <div class="reloj" id="relojEsp">--:--:--</div>
+      <div class="registro" id="estadoEsp">Estado del sistema: Esperando datos de la ESP32...</div>
+
+      <div class="compartimiento-box">
+        <div class="compartimiento-top">
+          <div>
+            <div style="font-size: 12px; color: var(--suave);">Compartimiento actual</div>
+            <div class="compartimiento-num" id="compartimientoEsp">-- / 21</div>
+          </div>
+          <span id="badgeHoming" class="badge-homing homing-pendiente">Sin calibrar</span>
+        </div>
+        <div class="barra-progreso">
+          <div class="barra-relleno" id="barraCompartimiento"></div>
+        </div>
+      </div>
+
+      <button class="btn-apagar" onclick="apagarAlarmaRemota()">Desactivar Alarma / Confirmar Toma</button>
+      
+      <div class="fila-aplazar">
+        <button class="btn-aplazar" onclick="aplazarDosis(5)">Aplazar +5m</button>
+        <button class="btn-aplazar" onclick="aplazarDosis(10)">Aplazar +10m</button>
+        <button class="btn-aplazar" onclick="aplazarDosis(15)">Aplazar +15m</button>
+      </div>
+
+      <div class="fila-utilidades">
+        <button class="btn-sec" onclick="sincronizarHoraNavegador()">Sincronizar Hora</button>
+        <button class="btn-sec" onclick="ejecutarHoming()">Calibrar (Homing)</button>
+      </div>
+    </div>
+
+    <!-- TARJETA 2: PROGRAMACIÓN DE 3 HORARIOS -->
+    <div class="card">
+      <h2>Programar 3 Horarios Diarios</h2>
+      <div class="campo-hora"><label>Dosis 1 (Mañana):</label><input type="time" id="t1" value="08:00"></div>
+      <div class="campo-hora"><label>Dosis 2 (Tarde):</label><input type="time" id="t2" value="14:00"></div>
+      <div class="campo-hora"><label>Dosis 3 (Noche):</label><input type="time" id="t3" value="20:00"></div>
+      <button onclick="enviarHorarios()">Guardar y Enviar a la ESP32</button>
+      <div class="registro" id="registroEnvio">Sin cambios enviados aún.</div>
+    </div>
+
+    <!-- TARJETA 3: AUDITORÍA Y REGISTRO -->
+    <div class="card" style="grid-column: 1 / -1;">
+      <h2>Registro Remoto de Toma y Eventos</h2>
+      <div class="registro" id="registroToma">Esperando confirmación física o comando remoto...</div>
+    </div>
+  </section>
+</div>
+
+<script>
+const BROKER = "wss://broker.emqx.io:8084/mqtt";
+const TOPIC_HORARIOS = "sofia_unal_2026/dispensador/horarios";
+const TOPIC_ESTADO   = "sofia_unal_2026/dispensador/estado";
+const TOPIC_TOMA     = "sofia_unal_2026/dispensador/toma";
+const TOPIC_SYNC     = "sofia_unal_2026/dispensador/sync_hora";
+const TOPIC_COMANDO  = "sofia_unal_2026/dispensador/comando";
+
+const client = mqtt.connect(BROKER, {
+  clientId: "web_sofia_" + Math.random().toString(16).substring(2, 8),
+  clean: true
+});
+
+client.on("connect", () => {
+  const el = document.getElementById("estado");
+  el.className = "estado conectado";
+  el.innerText = "✅ Conectado al broker público EMQX";
+  client.subscribe([TOPIC_ESTADO, TOPIC_TOMA]);
+  sincronizarHoraNavegador();
+});
+
+client.on("message", (topic, message) => {
+  const data = JSON.parse(message.toString());
+  if (topic === TOPIC_ESTADO) {
+    document.getElementById("relojEsp").innerText = data.hora;
+    const cajaEstado = document.getElementById("estadoEsp");
+    cajaEstado.innerText = "Estado actual: " + data.estado;
+    cajaEstado.className = data.alerta ? "registro alerta-banner" : "registro";
+
+    const total = data.totalCompartimientos || 21;
+    const actual = Number(data.compartimiento) || 0;
+    const homingOk = Boolean(data.homing);
+
+    document.getElementById("compartimientoEsp").innerText =
+      (homingOk && actual > 0) ? (actual + " / " + total) : ("-- / " + total);
+
+    const badge = document.getElementById("badgeHoming");
+    if (homingOk) {
+      badge.className = "badge-homing homing-ok";
+      badge.innerText = "Hall calibrado";
+    } else {
+      badge.className = "badge-homing homing-pendiente";
+      badge.innerText = "Sin calibrar";
+    }
+
+    const porcentaje = (homingOk && actual > 0) ? Math.min(100, (actual / total) * 100) : 0;
+    document.getElementById("barraCompartimiento").style.width = porcentaje + "%";
+  }
+  if (topic === TOPIC_TOMA) {
+    const via = data.origen === "WEB_REMOTO" ? "desde la Página Web" : "con el Botón Físico";
+    document.getElementById("registroToma").innerText =
+      "✅ Alarma desactivada / Toma confirmada " + via + " a las " + data.hora + ".";
+  }
+});
+
+function sincronizarHoraNavegador() {
+  if (!client.connected) return;
+  const epochSegundos = Math.floor(Date.now() / 1000);
+  client.publish(TOPIC_SYNC, JSON.stringify({ epoch: epochSegundos }));
+}
+
+function enviarHorarios() {
+  if (!client.connected) return alert("Sin conexión al broker.");
+  const payload = JSON.stringify({
+    t1: document.getElementById("t1").value,
+    t2: document.getElementById("t2").value,
+    t3: document.getElementById("t3").value
+  });
+  client.publish(TOPIC_HORARIOS, payload);
+  document.getElementById("registroEnvio").innerText = "Enviado a la ESP32: " + payload;
+}
+
+function apagarAlarmaRemota() {
+  if (!client.connected) return alert("Sin conexión al broker.");
+  client.publish(TOPIC_COMANDO, JSON.stringify({ accion: "APAGAR_ALARMA" }));
+}
+
+function aplazarDosis(minutos) {
+  if (!client.connected) return alert("Sin conexión al broker.");
+  client.publish(TOPIC_COMANDO, JSON.stringify({ accion: "APLAZAR", minutos: minutos }));
+  document.getElementById("registroToma").innerText =
+    "⏳ Dosis aplazada +" + minutos + " minutos. La ESP32 volverá a alertar automáticamente.";
+}
+
+function ejecutarHoming() {
+  if (!client.connected) return alert("Sin conexión al broker.");
+  client.publish(TOPIC_COMANDO, JSON.stringify({ accion: "HOMING" }));
+  document.getElementById("registroToma").innerText =
+    "🧲 Comando de calibración (Homing) enviado a la ESP32.";
+}
+</script>
+</body>
+</html>
