@@ -15,6 +15,9 @@ struct ConfigMQTT {
   const char* prefijoTopicos = "sofia_unal_2026/dispensador";
   const char* zonaHoraria = "COT5";
   long gmtOffsetSec = -18000;
+  unsigned long intervaloReintentoWifiMs = 15000;
+  unsigned long intervaloReintentoMqttMs = 5000;
+  uint16_t mqttSocketTimeoutSec = 2;
 };
 
 struct EstadoTelemetria {
@@ -30,7 +33,8 @@ public:
   explicit ComunicacionesMQTT(const ConfigMQTT& cfg);
 
   void begin();
-  void update();
+  // permitirReconexion = false evita intentar conectar MQTT mientras el motor se mueve
+  void update(bool permitirReconexion = true);
 
   void onApagarAlarma(std::function<void()> cb);
   void onAplazar(std::function<void(int)> cb);
@@ -43,6 +47,9 @@ public:
 
   void publicarEstado(const EstadoTelemetria& estado);
   void publicarToma(const String& origen);
+
+  bool wifiConectado() const;
+  bool mqttConectado();
 
   String getHora1() const;
   String getHora2() const;
@@ -64,12 +71,17 @@ private:
   String _hora2 = "14:00";
   String _hora3 = "20:00";
 
+  bool _wifiEstabaConectado = false;
+  bool _ntpIniciado = false;
+  unsigned long _ultimoIntentoWifiMs = 0;
+  unsigned long _ultimoIntentoMqttMs = 0;
+
   std::function<void()> _cbApagarAlarma;
   std::function<void(int)> _cbAplazar;
   std::function<void()> _cbHoming;
   std::function<void()> _cbHorariosGuardados;
 
-  void reconectarMQTT();
+  void intentarConectarMQTT();
   void procesarMensaje(char* topic, byte* payload, unsigned int length);
 };
 

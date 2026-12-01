@@ -1,10 +1,13 @@
 #include <Arduino.h>
+#include <pins_config.h>
 #include <CarruselMotor.h>
 #include <AlertasDispensador.h>
 #include <ComunicacionesMQTT.h>
 
 // =========================================================
-// CONFIGURACIÓN GENERAL DE LA PRUEBA DE CONCEPTO (ESP32-S3)
+// CONFIGURACIÓN GENERAL DEL DISPENSADOR (ESP32-S3 / ESP32-C3)
+// Los pines se seleccionan automáticamente en include/pins_config.h
+// según el entorno elegido en platformio.ini.
 // =========================================================
 #define HOMING_AL_INICIO true // true: busca punto inicial al encender; false: solo desde la web
 
@@ -12,11 +15,11 @@
 const ModoPaso MODO_PASO_MOTOR = ModoPaso::MEDIO_PASO_4096;
 
 ConfigCarrusel cfgCarrusel = {
-  .pinIn1 = 5,
-  .pinIn2 = 6,
-  .pinIn3 = 7,
-  .pinIn4 = 15,
-  .pinHall = 16,             // Sensor de efecto Hall (ajustar según conexión)
+  .pinIn1 = PIN_IN1,
+  .pinIn2 = PIN_IN2,
+  .pinIn3 = PIN_IN3,
+  .pinIn4 = PIN_IN4,
+  .pinHall = PIN_HALL,       // Sensor de efecto Hall
   .hallEstadoActivo = LOW,   // LOW para A3144/KY-003 (con pull-up); HIGH si tu módulo activa en HIGH
   .numCompartimientos = 21,
   .modoPaso = MODO_PASO_MOTOR,
@@ -24,9 +27,9 @@ ConfigCarrusel cfgCarrusel = {
 };
 
 ConfigAlertas cfgAlertas = {
-  .pinLed = 21,
-  .pinBuzzer = 4,
-  .pinBoton = 19,
+  .pinLed = PIN_LED,
+  .pinBuzzer = PIN_BUZZER,
+  .pinBoton = PIN_BOTON,
   .buzzerFreqHz = 2700,
   .intervaloTonoMs = 400,
   .fase1Ms = 2UL * 60UL * 1000UL, // 2 min sonando
@@ -36,8 +39,8 @@ ConfigAlertas cfgAlertas = {
 };
 
 ConfigMQTT cfgMQTT = {
-  .wifiSsid = "Sas",
-  .wifiPass = "1357924680",
+  .wifiSsid = "Main-OpenWrt-PCI",
+  .wifiPass = "banano2026",
   .mqttServer = "broker.emqx.io",
   .mqttPort = 1883,
   .prefijoTopicos = "sofia_unal_2026/dispensador",
@@ -70,6 +73,7 @@ void activarAlerta(bool moverMotor) {
 
 void setup() {
   Serial.begin(115200);
+  Serial.println("\n[SISTEMA] Iniciando dispensador en placa: " PLACA_NOMBRE);
 
   carrusel.begin();
   alertas.begin();
@@ -100,7 +104,8 @@ void setup() {
 }
 
 void loop() {
-  comms.update();
+  // No intenta reconectar MQTT mientras el motor se mueve para evitar pausas en los pasos
+  comms.update(!carrusel.estaEnMovimiento());
 
   // 1. DISPARO DE HORARIO PROGRAMADO O APLAZADO
   String horaHHMM = comms.obtenerHoraActual(true);
@@ -125,9 +130,10 @@ void loop() {
     comms.publicarToma("BOTON_FISICO");
   }
 
-  // 4. TELEMETRÍA MQTT CADA 2 SEGUNDOS
+  // 4. TELEMETRÍA MQTT CADA 2 SEGUNDOS (solo si hay conexión al broker)
   if (millis() - timerTelemetria >= 2000) {
     timerTelemetria = millis();
+    if (!comms.mqttConectado()) return;
 
     String estadoTxt;
     if (carrusel.estaEnHoming()) {

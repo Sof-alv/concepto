@@ -8,7 +8,8 @@ void AlertasDispensador::begin() {
   pinMode(_cfg.pinLed, OUTPUT);
   digitalWrite(_cfg.pinLed, LOW);
 
-  ledcAttach(_cfg.pinBuzzer, _cfg.buzzerFreqHz, 8);
+  // 10 bits para coincidir directamente con la resolución interna de ledcWriteTone() (duty 50% = 512/1024)
+  ledcAttach(_cfg.pinBuzzer, _cfg.buzzerFreqHz, 10);
   ledcWriteTone(_cfg.pinBuzzer, 0);
 }
 

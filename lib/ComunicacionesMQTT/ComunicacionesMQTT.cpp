@@ -4,6 +4,10 @@
 #include <sys/time.h>
 #include <time.h>
 
+namespace {
+  constexpr time_t EPOCH_MINIMO_VALIDO = 1700000000;
+}
+
 ComunicacionesMQTT::ComunicacionesMQTT(const ConfigMQTT& cfg)
     : _cfg(cfg), _client(_espClient) {
   String prefijo = String(_cfg.prefijoTopicos);
@@ -21,37 +25,77 @@ void ComunicacionesMQTT::begin() {
   _hora3 = _preferences.getString("t3", "20:00");
   _preferences.end();
 
-  WiFi.begin(_cfg.wifiSsid, _cfg.wifiPass);
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-  }
-  Serial.println("\n[WIFI] Conectado!");
+  setenv("TZ", _cfg.zonaHoraria, 1);
+  tzset();
 
-  configTime(_cfg.gmtOffsetSec, 0, "pool.ntp.org", "time.nist.gov");
+  // Conexión Wi-Fi no bloqueante en segundo plano
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(_cfg.wifiSsid, _cfg.wifiPass);
+  _ultimoIntentoWifiMs = millis();
+  Serial.println("[WIFI] Conectando en segundo plano...");
+
   _client.setServer(_cfg.mqttServer, _cfg.mqttPort);
+  _client.setSocketTimeout(_cfg.mqttSocketTimeoutSec);
   _client.setCallback([this](char* topic, byte* payload, unsigned int length) {
     this->procesarMensaje(topic, payload, length);
   });
 }
 
-void ComunicacionesMQTT::update() {
-  if (!_client.connected()) {
-    reconectarMQTT();
+void ComunicacionesMQTT::update(bool permitirReconexion) {
+  bool wifiAhora = (WiFi.status() == WL_CONNECTED);
+
+  if (wifiAhora && !_wifiEstabaConectado) {
+    _wifiEstabaConectado = true;
+    Serial.print("[WIFI] Conectado! IP: ");
+    Serial.println(WiFi.localIP());
+
+    if (!_ntpIniciado) {
+      configTime(_cfg.gmtOffsetSec, 0, "pool.ntp.org", "time.nist.gov");
+      setenv("TZ", _cfg.zonaHoraria, 1);
+      tzset();
+      _ntpIniciado = true;
+    }
+    _ultimoIntentoMqttMs = 0; // Permite intentar MQTT de inmediato
+  } else if (!wifiAhora && _wifiEstabaConectado) {
+    _wifiEstabaConectado = false;
+    Serial.println("[WIFI] Conexión perdida. El sistema sigue operando localmente.");
   }
-  _client.loop();
+
+  if (!wifiAhora) {
+    if (permitirReconexion && (millis() - _ultimoIntentoWifiMs >= _cfg.intervaloReintentoWifiMs)) {
+      _ultimoIntentoWifiMs = millis();
+      Serial.println("[WIFI] Reintentando conexión...");
+      WiFi.reconnect();
+    }
+    return;
+  }
+
+  if (_client.connected()) {
+    _client.loop();
+  } else if (permitirReconexion) {
+    if (_ultimoIntentoMqttMs == 0 || (millis() - _ultimoIntentoMqttMs >= _cfg.intervaloReintentoMqttMs)) {
+      _ultimoIntentoMqttMs = millis();
+      intentarConectarMQTT();
+    }
+  }
 }
 
-void ComunicacionesMQTT::reconectarMQTT() {
-  while (!_client.connected()) {
+void ComunicacionesMQTT::intentarConectarMQTT() {
+  #if defined(BOARD_ESP32_C3) || defined(CONFIG_IDF_TARGET_ESP32C3)
+    String clientId = "ESP32C3-Sofia-" + String(random(0xffff), HEX);
+  #else
     String clientId = "ESP32S3-Sofia-" + String(random(0xffff), HEX);
-    if (_client.connect(clientId.c_str())) {
-      _client.subscribe(_topicoHorarios.c_str());
-      _client.subscribe(_topicoSyncHora.c_str());
-      _client.subscribe(_topicoComando.c_str());
-    } else {
-      delay(2000);
-    }
+  #endif
+
+  if (_client.connect(clientId.c_str())) {
+    _client.subscribe(_topicoHorarios.c_str());
+    _client.subscribe(_topicoSyncHora.c_str());
+    _client.subscribe(_topicoComando.c_str());
+    Serial.println("[MQTT] Conectado al broker!");
+  } else {
+    Serial.printf("[MQTT] Sin conexión (rc=%d). Reintento en %lu s.\n",
+                  _client.state(), _cfg.intervaloReintentoMqttMs / 1000UL);
   }
 }
 
@@ -83,7 +127,7 @@ void ComunicacionesMQTT::procesarMensaje(char* topic, byte* payload, unsigned in
     JsonDocument doc;
     if (!deserializeJson(doc, msg)) {
       long epoch = doc["epoch"] | 0;
-      if (epoch > 1700000000) {
+      if (epoch > EPOCH_MINIMO_VALIDO) {
         struct timeval tv = { .tv_sec = epoch, .tv_usec = 0 };
         settimeofday(&tv, NULL);
         setenv("TZ", _cfg.zonaHoraria, 1);
@@ -114,21 +158,23 @@ void ComunicacionesMQTT::onHoming(std::function<void()> cb) { _cbHoming = cb; }
 void ComunicacionesMQTT::onHorariosGuardados(std::function<void()> cb) { _cbHorariosGuardados = cb; }
 
 String ComunicacionesMQTT::obtenerHoraActual(bool soloMinutos) const {
+  time_t ahora = time(nullptr);
+  if (ahora < EPOCH_MINIMO_VALIDO) return "SIN_HORA";
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 20)) return "SIN_HORA";
+  localtime_r(&ahora, &timeinfo);
   char buffer[10];
   strftime(buffer, sizeof(buffer), soloMinutos ? "%H:%M" : "%H:%M:%S", &timeinfo);
   return String(buffer);
 }
 
 String ComunicacionesMQTT::calcularHoraFutura(int minutosExtra) const {
-  struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 20)) return "";
-  time_t ahora = mktime(&timeinfo);
+  time_t ahora = time(nullptr);
+  if (ahora < EPOCH_MINIMO_VALIDO) return "";
   ahora += (minutosExtra * 60);
-  struct tm* futura = localtime(&ahora);
+  struct tm futura;
+  localtime_r(&ahora, &futura);
   char buffer[10];
-  strftime(buffer, sizeof(buffer), "%H:%M", futura);
+  strftime(buffer, sizeof(buffer), "%H:%M", &futura);
   return String(buffer);
 }
 
@@ -137,6 +183,7 @@ bool ComunicacionesMQTT::coincideHorarioProgramado(const String& horaHHMM) const
 }
 
 void ComunicacionesMQTT::publicarEstado(const EstadoTelemetria& estado) {
+  if (!_client.connected()) return;
   String jsonEstado = "{\"hora\":\"" + obtenerHoraActual() +
                       "\",\"estado\":\"" + estado.estadoTxt +
                       "\",\"alerta\":" + (estado.alerta ? "true" : "false") +
@@ -148,9 +195,16 @@ void ComunicacionesMQTT::publicarEstado(const EstadoTelemetria& estado) {
 
 void ComunicacionesMQTT::publicarToma(const String& origen) {
   String jsonToma = "{\"hora\":\"" + obtenerHoraActual() + "\",\"origen\":\"" + origen + "\"}";
-  _client.publish(_topicoToma.c_str(), jsonToma.c_str());
-  Serial.println("[ALERTA APAGADA] " + jsonToma);
+  if (_client.connected()) {
+    _client.publish(_topicoToma.c_str(), jsonToma.c_str());
+    Serial.println("[ALERTA APAGADA] " + jsonToma);
+  } else {
+    Serial.println("[ALERTA APAGADA (sin MQTT)] " + jsonToma);
+  }
 }
+
+bool ComunicacionesMQTT::wifiConectado() const { return WiFi.status() == WL_CONNECTED; }
+bool ComunicacionesMQTT::mqttConectado() { return _client.connected(); }
 
 String ComunicacionesMQTT::getHora1() const { return _hora1; }
 String ComunicacionesMQTT::getHora2() const { return _hora2; }
